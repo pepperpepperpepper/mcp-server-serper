@@ -40,60 +40,90 @@ export class SerperClient implements ISerperClient {
    * @private
    */
   private buildAdvancedQuery(params: ISearchParams): string {
-    // Normalize spaces in the query
-    let query = params.q.trim().replace(/\s+/g, ' ');
+    // Normalize and sanitize the query
+    let query = params.q
+      .trim()
+      .replace(/\s+/g, ' ')
+      .replace(/"{2,}/g, '"')
+      .replace(/'{2,}/g, "'")
+      .replace(/[^\w\s\-"'@.:/]/g, '')
+      .replace(/^["']|["']$/g, '')
+      .trim();
+
+    if (!query) {
+      throw new Error('Query cannot be empty after sanitization');
+    }
 
     // Add site restriction
     if (params.site) {
-      query += ` site:${params.site}`;
+      const site = params.site.replace(/[^\w.-]/g, '');
+      query += ` site:${site}`;
     }
 
     // Add file type filter
     if (params.filetype) {
-      query += ` filetype:${params.filetype}`;
+      const filetype = params.filetype.replace(/[^\w]/g, '');
+      query += ` filetype:${filetype}`;
     }
 
     // Add URL word search
     if (params.inurl) {
-      query += ` inurl:${params.inurl}`;
+      const inurl = params.inurl.replace(/[^\w-]/g, '');
+      query += ` inurl:${inurl}`;
     }
 
     // Add title word search
     if (params.intitle) {
-      query += ` intitle:${params.intitle}`;
+      const intitle = params.intitle.replace(/[^\w\s-]/g, '');
+      query += ` intitle:${intitle}`;
     }
 
     // Add related sites search
     if (params.related) {
-      query += ` related:${params.related}`;
+      const related = params.related.replace(/[^\w.-]/g, '');
+      query += ` related:${related}`;
     }
 
     // Add cached page view
     if (params.cache) {
-      query += ` cache:${params.cache}`;
+      const cache = params.cache.replace(/[^\w.-:/]/g, '');
+      query += ` cache:${cache}`;
     }
 
     // Add date range filters
     if (params.before) {
-      query += ` before:${params.before}`;
+      const before = params.before.replace(/[^\d-]/g, '');
+      query += ` before:${before}`;
     }
     if (params.after) {
-      query += ` after:${params.after}`;
+      const after = params.after.replace(/[^\d-]/g, '');
+      query += ` after:${after}`;
     }
 
     // Add exact phrase match
     if (params.exact) {
-      query += ` "${params.exact}"`;
+      const exact = params.exact.replace(/"/g, '');
+      query += ` "${exact}"`;
     }
 
     // Add excluded terms
     if (params.exclude) {
-      query += params.exclude.split(',').map(term => ` -${term.trim()}`).join('');
+      const excludeTerms = params.exclude
+        .split(',')
+        .map(term => term.trim().replace(/[^\w\s-]/g, ''))
+        .filter(term => term.length > 0);
+      query += excludeTerms.map(term => ` -${term}`).join('');
     }
 
     // Add OR terms
     if (params.or) {
-      query += ` (${params.or.split(',').map(term => term.trim()).join(' OR ')})`;
+      const orTerms = params.or
+        .split(',')
+        .map(term => term.trim().replace(/[^\w\s-]/g, ''))
+        .filter(term => term.length > 0);
+      if (orTerms.length > 0) {
+        query += ` (${orTerms.join(' OR ')})`;
+      }
     }
 
     return query.trim();
@@ -101,6 +131,9 @@ export class SerperClient implements ISerperClient {
 
   async search(params: ISearchParams): Promise<ISearchResult> {
     try {
+      // Validate input parameters
+      this.validateSearchParams(params);
+      
       // Build the advanced query string
       const queryWithOperators = this.buildAdvancedQuery(params);
 
@@ -109,6 +142,9 @@ export class SerperClient implements ISerperClient {
         ...params,
         q: queryWithOperators,
       };
+
+      // Log query for debugging
+      console.log(`Executing search query: ${queryWithOperators}`);
 
       const response = await fetch(`${this.baseUrl}/search`, {
         method: "POST",
@@ -121,9 +157,19 @@ export class SerperClient implements ISerperClient {
 
       if (!response.ok) {
         const errorText = await response.text();
-        throw new Error(
-          `Serper API error: ${response.status} ${response.statusText} - ${errorText}`
-        );
+        
+        // Provide more helpful error messages
+        let userMessage = `Serper API error: ${response.status} ${response.statusText}`;
+        
+        if (response.status === 400) {
+          userMessage += `. Query: "${queryWithOperators}". This might be due to malformed query syntax.`;
+        } else if (response.status === 429) {
+          userMessage += ". Rate limit exceeded. Please try again later.";
+        } else if (response.status === 401) {
+          userMessage += ". Invalid API key.";
+        }
+        
+        throw new Error(`${userMessage} - ${errorText}`);
       }
 
       const data = (await response.json()) as ISearchResult;
@@ -131,6 +177,20 @@ export class SerperClient implements ISerperClient {
     } catch (error) {
       console.error("Serper search failed:", error);
       throw error;
+    }
+  }
+
+  private validateSearchParams(params: ISearchParams): void {
+    if (!params.q || typeof params.q !== 'string') {
+      throw new Error('Query parameter "q" is required and must be a string');
+    }
+    
+    if (params.q.trim().length === 0) {
+      throw new Error('Query cannot be empty or just whitespace');
+    }
+    
+    if (params.q.length > 500) {
+      throw new Error('Query is too long (max 500 characters)');
     }
   }
 
@@ -156,9 +216,7 @@ export class SerperClient implements ISerperClient {
       });
       if (!response.ok) {
         const errorText = await response.text();
-        throw new Error(
-          `Serper API error: ${response.status} ${response.statusText} - ${errorText}`
-        );
+        throw new Error(`Serper API error: ${response.status} ${response.statusText} - ${errorText}`);
       }
       const result = (await response.json()) as IScrapeResult;
       return result;
@@ -167,4 +225,3 @@ export class SerperClient implements ISerperClient {
       throw error;
     }
   }
-}
